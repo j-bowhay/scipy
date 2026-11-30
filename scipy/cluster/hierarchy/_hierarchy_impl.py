@@ -2815,21 +2815,6 @@ _drotationsortedkeys = list(_drotation.keys())
 _drotationsortedkeys.sort()
 
 
-def _remove_dups(L):
-    """
-    Remove duplicates AND preserve the original order of the elements.
-
-    The set class is not guaranteed to do this.
-    """
-    seen_before = set()
-    L2 = []
-    for i in L:
-        if i not in seen_before:
-            seen_before.add(i)
-            L2.append(i)
-    return L2
-
-
 def _get_tick_text_size(p):
     for k in _dtextsortedkeys:
         if p <= k:
@@ -2938,7 +2923,8 @@ def _plot_dendrogram(icoords, dcoords, ivl, p, n, mh, orientation,
 
     # Let's use collections instead. This way there is a separate legend item
     # for each tree grouping, rather than stupidly one for each line segment.
-    colors_used = _remove_dups(color_list)
+    # Remove duplicate colors while preserving their first-occurrence order.
+    colors_used = dict.fromkeys(color_list)
     color_to_lines = {}
     for color in colors_used:
         color_to_lines[color] = []
