@@ -1,6 +1,6 @@
 import warnings
 import numpy as np
-from itertools import combinations, permutations, product, accumulate
+from itertools import combinations, permutations, product, accumulate, batched
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 import inspect
@@ -1412,17 +1412,6 @@ def _all_partitions_concatenated(ns):
         yield x
 
 
-def _batch_generator(iterable, batch):
-    """A generator that yields batches of elements from an iterable"""
-    iterator = iter(iterable)
-    if batch <= 0:
-        raise ValueError("`batch` must be positive.")
-    z = [item for i, item in zip(range(batch), iterator)]
-    while z:  # we don't want StopIteration without yielding an empty list
-        yield z
-        z = [item for i, item in zip(range(batch), iterator)]
-
-
 def _pairings_permutations_gen(n_permutations, n_samples, n_obs_sample, batch,
                                rng):
     # Returns a generator that yields arrays of size
@@ -1486,7 +1475,7 @@ def _calculate_null_both(data, statistic, n_permutations, batch,
     # the original sizes, compute the statistic for each batch, and add these
     # statistic values to the null distribution.
     data = xp.concat(data, axis=-1)
-    for indices in _batch_generator(perm_generator, batch=batch):
+    for indices in batched(perm_generator, min(batch, n_permutations)):
         # Creating a tensor from a list of numpy.ndarrays is extremely slow...
         indices = np.asarray(indices)
         indices = xp.asarray(indices, device=xp_device(data))
@@ -1531,7 +1520,7 @@ def _calculate_null_pairings(data, statistic, n_permutations, batch,
         # Cartesian product of the sets of all permutations of indices
         perm_generator = product(*(permutations(range(n_obs_sample))
                                    for i in range(n_samples)))
-        batched_perm_generator = _batch_generator(perm_generator, batch=batch)
+        batched_perm_generator = batched(perm_generator, min(batch, n_permutations))
     else:
         exact_test = False
         batch = batch or int(n_permutations)

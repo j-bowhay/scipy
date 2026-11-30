@@ -1393,7 +1393,8 @@ class TestPermutationTest:
                                               np.random.default_rng])
     @pytest.mark.parametrize('permutation_type',
                              ['pairings', 'samples', 'independent'])
-    def test_batch(self, permutation_type, random_state, xp):
+    @pytest.mark.parametrize('batch, expected_calls', [(33, 5), (50, 3)])
+    def test_batch(self, permutation_type, random_state, batch, expected_calls, xp):
         # make sure that the `batch` parameter is respected by checking the
         # maximum batch size provided in calls to `statistic`
         x = xp.asarray(self.rng.random(10))
@@ -1415,10 +1416,10 @@ class TestPermutationTest:
         assert statistic.batch_size == 1
 
         statistic.counter = 0
-        res2 = stats.permutation_test((x, y), statistic, batch=50,
+        res2 = stats.permutation_test((x, y), statistic, batch=batch,
                                       random_state=random_state(0), **kwds)
-        assert statistic.counter == 3
-        assert statistic.batch_size == 50
+        assert statistic.counter == expected_calls
+        assert statistic.batch_size == batch
 
         statistic.counter = 0
         res3 = stats.permutation_test((x, y), statistic, batch=100,
@@ -1951,21 +1952,6 @@ class TestPermutationTest:
 
         xp_assert_close(res.statistic, xp.asarray(expected_statistic), rtol=self.rtol)
         xp_assert_close(res.pvalue, xp.asarray(expected_pvalue), atol=1e-13)
-
-    @pytest.mark.parametrize("batch", (-1, 0))
-    def test_batch_generator_iv(self, batch):
-        with pytest.raises(ValueError, match="`batch` must be positive."):
-            list(_resampling._batch_generator([1, 2, 3], batch))
-
-    batch_generator_cases = [(range(0), 3, []),
-                             (range(6), 3, [[0, 1, 2], [3, 4, 5]]),
-                             (range(8), 3, [[0, 1, 2], [3, 4, 5], [6, 7]])]
-
-    @pytest.mark.parametrize("iterable, batch, expected",
-                             batch_generator_cases)
-    def test_batch_generator(self, iterable, batch, expected):
-        got = list(_resampling._batch_generator(iterable, batch))
-        assert got == expected
 
     @pytest.mark.fail_slow(2)
     # I only need to skip torch on GPU because it doesn't have betaincc for pearsonr
