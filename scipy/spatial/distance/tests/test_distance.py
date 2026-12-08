@@ -1962,7 +1962,7 @@ class TestSquareForm:
     ])
     def test_squareform_object_dtype(self, X):
         # gh-22929: copying objects as raw bytes corrupted their refcounts
-        with pytest.raises(TypeError, match="object arrays"):
+        with pytest.raises(TypeError, match="only boolean and numerical dtypes"):
             squareform(X)
 
     def test_squareform_multi_matrix(self):
@@ -2027,6 +2027,12 @@ class TestSquareFormArrayAPI:
         X = xp.zeros((n, n), dtype=xp.float32)
         xp_assert_equal(squareform(X, checks=False), v)
         xp_assert_equal(squareform(v), xp.zeros((1, 1), dtype=xp.float32))
+
+    def test_expand_multiple_blocks(self, xp):
+        n = 129
+        v = xp.ones((n * (n - 1) // 2,), dtype=xp.int32)
+        expected = xp.ones((n, n), dtype=v.dtype) - xp.eye(n, dtype=v.dtype)
+        xp_assert_equal(squareform(v), expected)
 
     @pytest.mark.parametrize("X, match", [
         ([[0., 1.], [2., 0.]], "must be symmetric"),

@@ -2244,7 +2244,6 @@ def squareform(X, force="no", checks=True):
             raise ValueError("Forcing 'tovector' but input X is not a "
                              "distance matrix.")
 
-    # X = squareform(v)
     if len(s) == 1:
         d = (1 + math.isqrt(1 + 8 * s[0])) // 2
         if d * (d - 1) != s[0] * 2:
@@ -2252,6 +2251,7 @@ def squareform(X, force="no", checks=True):
                              'coefficient n choose 2 for some integer n >= 2.')
         if d == 1:
             return xp.zeros((1, 1), dtype=X.dtype, device=device)
+        return _squareform_expand(X, d, xp=xp, device=device)
     elif len(s) == 2:
         d = s[0]
         if d != s[1]:
@@ -2263,56 +2263,32 @@ def squareform(X, force="no", checks=True):
             is_valid_dm(X, throw=True, name='X')
         if d <= 1:
             return xp.empty(0, dtype=X.dtype, device=device)
+        # Concatenation gives lazy backends a known output shape.
+        Y = xp.concat([X[i, i+1:] for i in range(d - 1)])
+        return xp.astype(Y, X.dtype, copy=False)
     else:
         raise ValueError("The first argument must be one or two dimensional "
                          f"array. A {len(s)}-dimensional array is not permitted")
 
-    if not is_numpy(xp):
-        if len(s) == 2:
-            # Unlike boolean indexing, concatenation has a known output shape.
-            return xp.concat([X[i, i+1:] for i in range(d - 1)])
+def _squareform_expand(X, d, *, xp, device):
+    # Prepend the diagonal value, so valid distances use positive indices.
+    values = xp.concat((xp.zeros((1,), dtype=X.dtype, device=device), X))
+    index_dtype = xpx.default_dtype(xp, "indexing", device=device)
+    col = xp.arange(d, dtype=index_dtype, device=device)
+    offsets = xp.cumulative_sum(xp.flip(col[1:]), include_initial=True) - col
 
-        # The strict upper-triangle row lengths are d-1, d-2, ..., 1.
-        index_dtype = xpx.default_dtype(xp, "indexing", device=device)
-        i = xp.arange(d, dtype=index_dtype, device=device)
-        offsets = xp.cumulative_sum(xp.flip(i[1:]), include_initial=True) - i - 1
-        j = i[:, None]
-        diagonal = i == j
-        k = xp.where(j < i, offsets[:, None] + i, offsets + j)
-        k = xp.where(diagonal, 0, k)
-        Y = xp.take(X, xp.reshape(k, (-1,)), axis=0)
-        zero = xp.zeros((), dtype=X.dtype, device=device)
-        return xp.where(diagonal, zero, xp.reshape(Y, (d, d)))
-
-    # A mask avoids Python loops for small matrices without much extra memory.
-    if d <= 128:
-        i = np.arange(d)
-        upper = i[:, None] < i
-        if len(s) == 2:
-            Y = X[upper]
-        else:
-            Y = np.zeros((d, d), dtype=X.dtype)
-            Y[upper] = Y.T[upper] = X
-    elif len(s) == 1:
-        Y = np.zeros((d, d), dtype=X.dtype)
-        # Mirror in blocks to avoid writing whole strided columns at a time.
-        block_size = 32
-        offset = 0
-        for start in range(0, d - 1, block_size):
-            stop = min(start + block_size, d)
-            for i in range(start, min(stop, d - 1)):
-                end = offset + d - i - 1
-                row = X[offset:end]
-                Y[i, i+1:] = row
-                Y[i+1:stop, i] = row[:stop - i - 1]
-                offset = end
-            if stop < d:
-                Y[stop:, start:stop] = Y[start:stop, stop:].T
-    else:
-        Y = np.empty(d * (d - 1) // 2, dtype=X.dtype)
-        np.concatenate([X[i, i+1:] for i in range(d - 1)], out=Y)
-
-    return Y
+    # Gather in blocks to avoid materializing a full square index array.
+    rows = []
+    block_size = 128
+    for start in range(0, d, block_size):
+        block = slice(start, min(start + block_size, d))
+        row = col[block, None]
+        k = xp.where(row < col, offsets[block, None] + col, offsets + row)
+        k = xp.where(row == col, 0, k)
+        Y = xp.take(values, xp.reshape(k, (-1,)), axis=0)
+        rows.append(xp.reshape(Y, (-1, d)))
+    Y = rows[0] if len(rows) == 1 else xp.concat(rows)
+    return xp.astype(Y, X.dtype, copy=False)
 
 
 @xp_capabilities()
