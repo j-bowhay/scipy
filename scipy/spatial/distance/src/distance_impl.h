@@ -648,58 +648,6 @@ pdist_hamming_char(const char *X, double *dm, npy_intp num_rows,
     return 0;
 }
 
-static inline void
-dist_to_squareform_from_vector_generic(char *M, const char *v, const npy_intp n,
-                                       npy_intp s)
-{
-    char *it1 = M + s;
-    char *it2;
-    npy_intp i, j;
-
-    for (i = 1; i < n; ++i) {
-        memcpy(it1, v, (n - i) * s);
-        it1 += (n + 1) * s;
-
-        it2 = M + i * (n + 1) * s - s;
-        for (j = i; j < n; ++j) {
-            memcpy(it2, v, s);
-            v += s;
-            it2 += n*s;
-        }
-    }
-}
-
-static inline void
-dist_to_squareform_from_vector_double(double *M, const double *v, const npy_intp n)
-{
-    double *it1 = M + 1;
-    double *it2;
-    npy_intp i, j;
-
-    for (i = 1; i < n; ++i, it1 += n+1) {
-        memcpy(it1, v, (n - i) * sizeof(double));
-
-        it2 = M + i * (n + 1) - 1;
-        for (j = i; j < n; ++j, ++v, it2 += n) {
-            *it2 = *v;
-        }
-    }
-}
-
-static inline void
-dist_to_vector_from_squareform(const char *M, char *v, const npy_intp n, npy_intp s)
-{
-    const char *cit = M + s;
-    npy_intp i;
-
-    for (i = 1; i < n; ++i) {
-        const npy_intp len = (n - i) * s;
-        memcpy(v, cit, len);
-        v += len;
-        cit += (n + 1) * s;
-    }
-}
-
 static inline int
 cdist_weighted_chebyshev(const double *XA, const double *XB, double *dm,
                          const npy_intp num_rowsA, const npy_intp num_rowsB,

@@ -40,8 +40,8 @@ from functools import partial
 import numpy as np
 
 from scipy._lib._array_api import (_asarray, array_namespace, is_array_api_obj,
-                                   is_lazy_array, is_numpy, is_numpy_array, np_compat,
-                                   xp_promote, xp_capabilities, xp_device,
+                                   is_lazy_array, is_numpy, is_numpy_array,
+                                   np_compat, xp_promote, xp_capabilities, xp_device,
                                    xp_result_type)
 from scipy._lib._array_api_override import _validate_array_cls
 from scipy._lib._util import _asarray_validated, _transition_to_rng, broadcastable
@@ -49,13 +49,6 @@ from scipy._lib.deprecation import _NoValue
 from scipy._external import array_api_extra as xpx
 from scipy.special import rel_entr
 from . import _hausdorff, _distance_pybind, _distance_wrap
-
-
-def _copy_array_if_base_present(a):
-    """Copy the array if its base points to a parent array."""
-    if a.base is not None:
-        return a.copy()
-    return a
 
 
 def _promote(*args, xp, order=None):
@@ -2150,6 +2143,7 @@ def _np_pdist(X, out, w, V, VI, metric='euclidean', **kwargs):
                         'or a function.')
 
 
+@xp_capabilities(skip_backends=[("dask.array", "deprioritised")])
 def squareform(X, force="no", checks=True):
     """
     Convert a vector-form distance vector to a square-form distance
@@ -2158,24 +2152,23 @@ def squareform(X, force="no", checks=True):
     Parameters
     ----------
     X : array_like
-        Either a condensed or redundant distance matrix.
+        Either a condensed or redundant distance matrix. Object arrays
+        are not supported.
     force : str, optional
         As with MATLAB(TM), if force is equal to ``'tovector'`` or
         ``'tomatrix'``, the input will be treated as a distance matrix or
         distance vector respectively.
     checks : bool, optional
-        If set to False, no checks will be made for matrix
-        symmetry nor zero diagonals. This is useful if it is known that
-        ``X - X.T1`` is small and ``diag(X)`` is close to zero.
-        These values are ignored any way so they do not disrupt the
-        squareform transformation.
+        If set to False, the matrix is not checked for symmetry or a zero
+        diagonal. Only the entries above the diagonal are used in the
+        conversion. Must be False when converting a lazy distance matrix.
 
     Returns
     -------
-    Y : ndarray
-        If a condensed distance matrix is passed, a redundant one is
-        returned, or if a redundant one is passed, a condensed distance
-        matrix is returned.
+    Y : array
+        A square distance matrix if `X` is condensed, or a condensed
+        distance vector if `X` is square. The dtype and array backend
+        are preserved.
 
     Notes
     -----
@@ -2236,12 +2229,11 @@ def squareform(X, force="no", checks=True):
     array([2.23606798, 6.40312424, 7.34846923, 2.82842712, 4.89897949,
            6.40312424, 1.        , 5.38516481, 4.58257569, 5.47722558])
     """
-    X = np.ascontiguousarray(X)
-    if X.dtype.hasobject:
-        # the C code copies raw bytes, which breaks the refcounts of objects
-        raise TypeError("squareform does not support object arrays")
+    xp = array_namespace(X)
+    X = xpx.atleast_nd(xp.asarray(X), ndim=1)
 
     s = X.shape
+    device = xp_device(X)
 
     if force.lower() == 'tomatrix':
         if len(s) != 1:
@@ -2254,56 +2246,73 @@ def squareform(X, force="no", checks=True):
 
     # X = squareform(v)
     if len(s) == 1:
-        if s[0] == 0:
-            return np.zeros((1, 1), dtype=X.dtype)
-
-        # Grab the closest value to the square root of the number
-        # of elements times 2 to see if the number of elements
-        # is indeed a binomial coefficient.
-        d = int(np.ceil(np.sqrt(s[0] * 2)))
-
-        # Check that v is of valid dimensions.
+        d = (1 + math.isqrt(1 + 8 * s[0])) // 2
         if d * (d - 1) != s[0] * 2:
             raise ValueError('Incompatible vector size. It must be a binomial '
                              'coefficient n choose 2 for some integer n >= 2.')
-
-        # Allocate memory for the distance matrix.
-        M = np.zeros((d, d), dtype=X.dtype)
-
-        # Since the C code does not support striding using strides.
-        # The dimensions are used instead.
-        X = _copy_array_if_base_present(X)
-
-        # Fill in the values of the distance matrix.
-        _distance_wrap.to_squareform_from_vector_wrap(M, X)
-
-        # Return the distance matrix.
-        return M
+        if d == 1:
+            return xp.zeros((1, 1), dtype=X.dtype, device=device)
     elif len(s) == 2:
-        if s[0] != s[1]:
+        d = s[0]
+        if d != s[1]:
             raise ValueError('The matrix argument must be square.')
         if checks:
+            if is_lazy_array(X):
+                raise ValueError("`checks=True` is not supported for lazy "
+                                 "distance matrices.")
             is_valid_dm(X, throw=True, name='X')
-
-        # One-side of the dimensions is set here.
-        d = s[0]
-
         if d <= 1:
-            return np.array([], dtype=X.dtype)
-
-        # Create a vector.
-        v = np.zeros((d * (d - 1)) // 2, dtype=X.dtype)
-
-        # Since the C code does not support striding using strides.
-        # The dimensions are used instead.
-        X = _copy_array_if_base_present(X)
-
-        # Convert the vector to squareform.
-        _distance_wrap.to_vector_from_squareform_wrap(X, v)
-        return v
+            return xp.empty(0, dtype=X.dtype, device=device)
     else:
         raise ValueError("The first argument must be one or two dimensional "
                          f"array. A {len(s)}-dimensional array is not permitted")
+
+    if not is_numpy(xp):
+        if len(s) == 2:
+            # Unlike boolean indexing, concatenation has a known output shape.
+            return xp.concat([X[i, i+1:] for i in range(d - 1)])
+
+        # The strict upper-triangle row lengths are d-1, d-2, ..., 1.
+        index_dtype = xpx.default_dtype(xp, "indexing", device=device)
+        i = xp.arange(d, dtype=index_dtype, device=device)
+        offsets = xp.cumulative_sum(xp.flip(i[1:]), include_initial=True) - i - 1
+        j = i[:, None]
+        diagonal = i == j
+        k = xp.where(j < i, offsets[:, None] + i, offsets + j)
+        k = xp.where(diagonal, 0, k)
+        Y = xp.take(X, xp.reshape(k, (-1,)), axis=0)
+        zero = xp.zeros((), dtype=X.dtype, device=device)
+        return xp.where(diagonal, zero, xp.reshape(Y, (d, d)))
+
+    # A mask avoids Python loops for small matrices without much extra memory.
+    if d <= 128:
+        i = np.arange(d)
+        upper = i[:, None] < i
+        if len(s) == 2:
+            Y = X[upper]
+        else:
+            Y = np.zeros((d, d), dtype=X.dtype)
+            Y[upper] = Y.T[upper] = X
+    elif len(s) == 1:
+        Y = np.zeros((d, d), dtype=X.dtype)
+        # Mirror in blocks to avoid writing whole strided columns at a time.
+        block_size = 32
+        offset = 0
+        for start in range(0, d - 1, block_size):
+            stop = min(start + block_size, d)
+            for i in range(start, min(stop, d - 1)):
+                end = offset + d - i - 1
+                row = X[offset:end]
+                Y[i, i+1:] = row
+                Y[i+1:stop, i] = row[:stop - i - 1]
+                offset = end
+            if stop < d:
+                Y[stop:, start:stop] = Y[start:stop, stop:].T
+    else:
+        Y = np.empty(d * (d - 1) // 2, dtype=X.dtype)
+        np.concatenate([X[i, i+1:] for i in range(d - 1)], out=Y)
+
+    return Y
 
 
 @xp_capabilities()
@@ -2405,7 +2414,8 @@ def is_valid_dm(D, tol=0.0, throw=False, name="D", warning=False):
     else:
         if tol == 0.0:
             symmetric = xp.all(D == D.T)
-            zero_diagonal = xp.all(xp.linalg.diagonal(D) == 0)
+            zero = False if D.dtype == xp.bool else 0
+            zero_diagonal = xp.all(xp.linalg.diagonal(D) == zero)
         else:
             symmetric = xp.all(xp.abs(D - D.T) <= tol)
             zero_diagonal = xp.all(xp.abs(xp.linalg.diagonal(D)) <= tol)

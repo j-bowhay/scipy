@@ -722,8 +722,6 @@ class TestCdist:
             cdist(X1, X2, metric, out=out5, **kwargs)
 
     def test_striding(self, metric):
-        # test that striding is handled correct with calls to
-        # _copy_array_if_base_present
         eps = 1e-15
         X1 = eo['cdist-X1'][::2, ::2]
         X2 = eo['cdist-X2'][::2, ::2]
@@ -1402,8 +1400,6 @@ class TestPdist:
             pdist(X, metric, out=out5, **kwargs)
 
     def test_striding(self, metric):
-        # test that striding is handled correct with calls to
-        # _copy_array_if_base_present
         eps = 1e-15
         X = eo['random-float32-data'][::5, ::2]
         X_copy = X.copy()
@@ -1973,6 +1969,22 @@ class TestSquareForm:
         for n in range(2, 5):
             self.check_squareform_multi_matrix(n)
 
+    @pytest.mark.parametrize("n", [3, 129, 163])
+    def test_squareform_strided(self, n):
+        dtype = np.dtype(np.int32).newbyteorder("S")
+        X = np.arange(4 * n * n, dtype=dtype).reshape(2 * n, 2 * n)[::2, ::-2]
+        upper = np.triu_indices(n, 1)
+
+        expected_v = X[upper]
+        v = squareform(X, checks=False)
+        xp_assert_equal(v, expected_v)
+
+        strided_v = np.empty(2 * v.size, dtype=dtype)[::-2]
+        strided_v[:] = expected_v
+        expected_X = np.zeros((n, n), dtype=dtype)
+        expected_X[upper] = expected_X.T[upper] = expected_v
+        xp_assert_equal(squareform(strided_v), expected_X)
+
     def check_squareform_multi_matrix(self, n):
         X = np.random.rand(n, 4)
         Y = wpdist_no_const(X)
@@ -1991,6 +2003,43 @@ class TestSquareForm:
                     k += 1
                 else:
                     assert A[i, j] == 0
+
+
+@make_xp_test_case(squareform)
+class TestSquareFormArrayAPI:
+    @pytest.mark.parametrize("dtype", ["bool", "int32", "float32", "complex64"])
+    def test_round_trip(self, xp, dtype):
+        dtype = getattr(xp, dtype)
+        v = xp.asarray([0, 1, 2, 3, 4, 5], dtype=dtype)
+        X = xp.asarray([[0, 0, 1, 2], [0, 0, 3, 4], [1, 3, 0, 5], [2, 4, 5, 0]],
+                       dtype=dtype)
+        if xp.isdtype(dtype, "complex floating"):
+            v, X = v * 1j, X * 1j
+        result = squareform(v, force="ToMatrix")
+        xp_assert_equal(result, X)
+        xp_assert_equal(squareform(result, force="ToVector", checks=False), v)
+        if not is_lazy_array(result):
+            xp_assert_equal(squareform(result), v)
+
+    @pytest.mark.parametrize("n", [0, 1])
+    def test_empty(self, xp, n):
+        v = xp.empty((0,), dtype=xp.float32)
+        X = xp.zeros((n, n), dtype=xp.float32)
+        xp_assert_equal(squareform(X, checks=False), v)
+        xp_assert_equal(squareform(v), xp.zeros((1, 1), dtype=xp.float32))
+
+    @pytest.mark.parametrize("X, match", [
+        ([[0., 1.], [2., 0.]], "must be symmetric"),
+        ([[2., 1.], [1., 0.]], "diagonal must be zero"),
+    ])
+    def test_checks(self, xp, X, match):
+        X = xp.asarray(X, dtype=xp.float32)
+        v = xp.asarray([1.], dtype=X.dtype)
+        xp_assert_equal(squareform(X, checks=False), v)
+        if is_lazy_array(X):
+            match = "`checks=True` is not supported for lazy distance matrices"
+        with pytest.raises(ValueError, match=match):
+            squareform(X)
 
 
 @make_xp_test_case(num_obs_y)
